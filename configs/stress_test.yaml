@@ -1,0 +1,13 @@
+experiment:
+  name: "rgb_tir_stress_benchmark"
+  seed: 42
+
+perturbations:
+  rotations_deg: [0, 15, 30, 45]
+  scales: [1.0, 0.85, 1.15]
+  blur_sigmas: [0.0, 1.5, 3.0]
+
+evaluation:
+  ransac_reproj_threshold: 3.0
+  min_matches: 4
+  sr_thresholds_px: [5.0, 10.0]
