@@ -1,0 +1,9 @@
+torch
+torchvision
+opencv-python
+numpy
+matplotlib
+pandas
+scipy
+tqdm
+pyyaml
