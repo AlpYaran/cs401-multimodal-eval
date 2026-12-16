@@ -11,9 +11,14 @@ def evaluate_matches(
     ransac_thresh: float = 3.0,
 ) -> dict:
     """
-    pts0, pts1: (N, 2) eşleşen nokta koordinatları
-    H_gt: img0 -> img1 gerçek 3x3 homografi matrisi
-    img_shape: (height, width)
+    Evaluate predicted keypoint correspondences against a known ground-truth homography.
+
+    Args:
+        pts0: (N, 2) matched point coordinates in the source image.
+        pts1: (N, 2) matched point coordinates in the target image.
+        H_gt: Ground-truth 3x3 homography mapping img0 -> img1.
+        img_shape: (height, width) of the source image.
+        ransac_thresh: Reprojection error threshold (px) for RANSAC.
     """
     num_matches = int(len(pts0))
     if num_matches < 4:
@@ -65,8 +70,10 @@ def evaluate_matches(
     }
 
 
-def run_sift_baseline(img0: np.ndarray, img1: np.ndarray, ratio: float = 0.75) -> tuple[np.ndarray, np.ndarray, float]:
-    """Klasik dedektör tabanlı referans (SIFT + Lowe ratio test)."""
+def run_sift_baseline(
+    img0: np.ndarray, img1: np.ndarray, ratio: float = 0.75
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Run classical detector-based baseline (SIFT + Lowe's ratio test)."""
     gray0 = cv2.cvtColor(img0, cv2.COLOR_BGR2GRAY) if img0.ndim == 3 else img0
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY) if img1.ndim == 3 else img1
 
