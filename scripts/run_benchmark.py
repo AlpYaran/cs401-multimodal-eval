@@ -20,18 +20,44 @@ from evaluate import evaluate_matches, run_sift_baseline
 from stress_test import apply_perturbation
 
 
+def _run_sift_with_vram(img0: np.ndarray, img1: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
+    pts0, pts1, latency_ms = run_sift_baseline(img0, img1)
+    return pts0, pts1, latency_ms, 0.0
+
+
+def _lazy_matchanything_eloftr(img0: np.ndarray, img1: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
+    from matchanything_wrapper import run_matchanything_eloftr
+    return run_matchanything_eloftr(img0, img1)
+
+
+def _lazy_eloftr(img0: np.ndarray, img1: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
+    from matchanything_wrapper import run_eloftr
+    return run_eloftr(img0, img1)
+
+
+def _lazy_lightglue_superpoint(img0: np.ndarray, img1: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
+    from matchanything_wrapper import run_lightglue_superpoint
+    return run_lightglue_superpoint(img0, img1)
+
+
+MATCHER_REGISTRY = {
+    "sift": _run_sift_with_vram,
+    "lightglue_superpoint": _lazy_lightglue_superpoint,
+    "eloftr": _lazy_eloftr,
+    "matchanything_eloftr": _lazy_matchanything_eloftr,
+}
+
+
 def make_synthetic_smoke_pair(
     height: int = 480, width: int = 640, seed: int = 42
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Generate a controlled visible-like image (img0) and a contrast-inverted
     cross-modality proxy image (img1) for end-to-end pipeline verification.
-    Note: Full experiments use aligned real RGB-TIR pairs under data/sample_pairs/.
     """
     rng = np.random.default_rng(seed)
     img0 = np.full((height, width, 3), 25, dtype=np.uint8)
 
-    # Draw structural shapes to simulate building/object edges
     for _ in range(18):
         x1, y1 = int(rng.integers(30, width - 120)), int(rng.integers(30, height - 120))
         x2, y2 = x1 + int(rng.integers(40, 110)), y1 + int(rng.integers(40, 110))
@@ -45,11 +71,9 @@ def make_synthetic_smoke_pair(
         color = tuple(int(c) for c in rng.integers(60, 240, size=3))
         cv2.circle(img0, (cx, cy), rad, color, thickness=-1)
 
-    # Add mild sensor texture noise
     noise = rng.normal(0, 8, size=img0.shape)
     img0 = np.clip(img0.astype(np.float32) + noise, 0, 255).astype(np.uint8)
 
-    # Cross-modality proxy: grayscale + inverted contrast + gamma shift + thermal-like smoothing
     gray = cv2.cvtColor(img0, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
     inv = np.power(1.0 - gray, 1.4)
     thermal_proxy = np.clip(inv * 255.0, 0, 255).astype(np.uint8)
@@ -112,57 +136,54 @@ def save_match_visualization(
 
 
 def plot_rotation_stress_curve(df: pd.DataFrame, out_path: Path) -> None:
-    """Plot RANSAC inlier ratio and mean corner reprojection error vs. rotation angle."""
+    """Plot RANSAC inlier ratio and median corner reprojection error vs. rotation angle."""
     rot_df = df[df["sweep"] == "rotation"].copy()
     if rot_df.empty:
         return
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    for modality_case, grp in rot_df.groupby("modality_case"):
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
+    for (matcher, modality_case), grp in rot_df.groupby(["matcher", "modality_case"]):
         summary = (
             grp.groupby("angle_deg")
             .agg(
                 inlier_ratio=("inlier_ratio", "mean"),
-                corner_err_px=("corner_err_px", lambda s: np.mean(np.minimum(s, 150.0))),
+                corner_err_px=("corner_err_px", lambda s: np.median(np.minimum(s, 150.0))),
             )
             .reset_index()
         )
+        label = matcher if df["modality_case"].nunique() == 1 else f"{matcher} ({modality_case})"
+        axes[0].plot(summary["angle_deg"], summary["inlier_ratio"], marker="o", linewidth=2, label=label)
+        axes[1].plot(summary["angle_deg"], summary["corner_err_px"], marker="s", linewidth=2, label=label)
 
-        axes[0].plot(summary["angle_deg"], summary["inlier_ratio"], marker="o", linewidth=2, label=modality_case)
-        axes[1].plot(summary["angle_deg"], summary["corner_err_px"], marker="s", linewidth=2, label=modality_case)
-
-    axes[0].set_title("RANSAC Inlier Ratio vs. Rotation (SIFT)")
+    axes[0].set_title("Mean RANSAC Inlier Ratio vs. Rotation")
     axes[0].set_xlabel("Rotation Angle (deg)")
     axes[0].set_ylabel("Inlier Ratio")
     axes[0].set_ylim(-0.05, 1.05)
     axes[0].grid(True, linestyle="--", alpha=0.5)
-    axes[0].legend()
+    axes[0].legend(fontsize=8)
 
-    axes[1].set_title("Mean Corner Error vs. Rotation (capped at 150 px)")
+    axes[1].set_title("Median Corner Error vs. Rotation (capped at 150 px)")
     axes[1].set_xlabel("Rotation Angle (deg)")
     axes[1].set_ylabel("Corner Reprojection Error (px)")
     axes[1].axhline(10.0, color="red", linestyle=":", linewidth=1.2, label="SR@10px threshold")
     axes[1].grid(True, linestyle="--", alpha=0.5)
-    axes[1].legend()
+    axes[1].legend(fontsize=8)
 
     plt.tight_layout()
     fig.savefig(out_path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
-# Model registry: MatchAnything and XoFTR++ wrappers will plug in here
-MATCHER_REGISTRY = {
-    "sift": run_sift_baseline,
-    # "matchanything_eloftr": run_matchanything_eloftr,
-    # "matchanything_roma": run_matchanything_roma,
-    # "xoftr": run_xoftr,
-}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="CS 401 Cross-Modality Matching Stress-Test Runner")
     parser.add_argument("--config", type=str, default=str(ROOT_DIR / "configs" / "stress_test.yaml"))
-    parser.add_argument("--matcher", type=str, default="sift", choices=list(MATCHER_REGISTRY.keys()))
+    parser.add_argument(
+        "--matchers",
+        nargs="+",
+        default=["sift"],
+        choices=list(MATCHER_REGISTRY.keys()),
+        help="One or more matchers to evaluate (e.g., --matchers sift lightglue_superpoint eloftr matchanything_eloftr).",
+    )
     parser.add_argument(
         "--smoke-test",
         action="store_true",
@@ -173,7 +194,6 @@ def main() -> None:
     with open(args.config, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
-    matcher_fn = MATCHER_REGISTRY[args.matcher]
     ransac_thresh = float(cfg["evaluation"]["ransac_reproj_threshold"])
     pair_dir = ROOT_DIR / "data" / "sample_pairs"
     results_dir = ROOT_DIR / "results"
@@ -184,81 +204,100 @@ def main() -> None:
     using_smoke = len(pairs) == 0
 
     if using_smoke:
-        print("[INFO] No real pairs found in data/sample_pairs/ or --smoke-test enabled.")
-        print("[INFO] Generating synthetic same-modality and cross-modality proxy pairs for pipeline verification...")
+        print("[INFO] Running in --smoke-test mode (synthetic same-modality vs. cross-modality proxy).")
         rgb_sim, tir_sim = make_synthetic_smoke_pair(seed=int(cfg["experiment"]["seed"]))
-        # Same-modality control vs. cross-modality proxy to verify failure detection
         test_cases = [
             ("synthetic_same_modality", "pair_00", rgb_sim, rgb_sim.copy()),
             ("synthetic_cross_modality_proxy", "pair_00", rgb_sim, tir_sim),
         ]
     else:
+        print(f"[INFO] Loaded {len(pairs)} aligned real RGB-TIR pair(s) from {pair_dir}.")
         test_cases = [("real_rgb_tir", pid, im0, im1) for pid, im0, im1 in pairs]
 
+    vis_pair_id = test_cases[min(1, len(test_cases) - 1)][1]
     rows = []
     p_cfg = cfg["perturbations"]
 
-    for modality_case, pair_id, img0, img1_base in test_cases:
-        sweeps = (
-            [("rotation", ang, 1.0, 0.0) for ang in p_cfg["rotations_deg"]]
-            + [("scale", 0.0, sc, 0.0) for sc in p_cfg["scales"] if sc != 1.0]
-            + [("blur", 0.0, 1.0, sig) for sig in p_cfg["blur_sigmas"] if sig != 0.0]
-        )
-
-        for sweep_name, angle, scale, blur in sweeps:
-            img1_warped, H_gt = apply_perturbation(img1_base, angle_deg=angle, scale=scale, blur_sigma=blur)
-            pts0, pts1, latency_ms = matcher_fn(img0, img1_warped)
-            metrics = evaluate_matches(pts0, pts1, H_gt, img0.shape[:2], ransac_thresh=ransac_thresh)
-
-            rows.append(
-                {
-                    "matcher": args.matcher,
-                    "modality_case": modality_case,
-                    "pair_id": pair_id,
-                    "sweep": sweep_name,
-                    "angle_deg": angle,
-                    "scale": scale,
-                    "blur_sigma": blur,
-                    "latency_ms": latency_ms,
-                    **metrics,
-                }
+    for matcher_name in args.matchers:
+        matcher_fn = MATCHER_REGISTRY[matcher_name]
+        for modality_case, pair_id, img0, img1_base in test_cases:
+            sweeps = (
+                [("rotation", ang, 1.0, 0.0) for ang in p_cfg["rotations_deg"]]
+                + [("scale", 0.0, sc, 0.0) for sc in p_cfg["scales"] if sc != 1.0]
+                + [("blur", 0.0, 1.0, sig) for sig in p_cfg["blur_sigmas"] if sig != 0.0]
             )
 
-            # Save qualitative match visualization at 30-degree rotation
-            if sweep_name == "rotation" and angle == 30 and pair_id == test_cases[0][1]:
-                fig_name = f"matches_{args.matcher}_{modality_case}_rot30.png"
-                title = (
-                    f"{args.matcher.upper()} | {modality_case} | rot=30 deg | "
-                    f"matches={metrics['num_matches']}, inliers={metrics['num_inliers']}, "
-                    f"err={metrics['corner_err_px']} px"
+            for sweep_name, angle, scale, blur in sweeps:
+                img1_warped, H_gt, valid_mask = apply_perturbation(
+                    img1_base, angle_deg=angle, scale=scale, blur_sigma=blur
                 )
-                save_match_visualization(img0, img1_warped, pts0, pts1, title, figures_dir / fig_name)
+                pts0, pts1, latency_ms, peak_vram_mb = matcher_fn(img0, img1_warped)
+
+                # Filter out keypoints landing in padded/warped border regions
+                if len(pts1) > 0:
+                    h_m, w_m = valid_mask.shape
+                    xi = np.clip(np.round(pts1[:, 0]).astype(int), 0, w_m - 1)
+                    yi = np.clip(np.round(pts1[:, 1]).astype(int), 0, h_m - 1)
+                    keep = valid_mask[yi, xi]
+                    pts0, pts1 = pts0[keep], pts1[keep]
+
+                metrics = evaluate_matches(
+                    pts0, pts1, H_gt, img0.shape[:2], ransac_thresh=ransac_thresh
+                )
+
+                rows.append(
+                    {
+                        "matcher": matcher_name,
+                        "modality_case": modality_case,
+                        "pair_id": pair_id,
+                        "sweep": sweep_name,
+                        "angle_deg": angle,
+                        "scale": scale,
+                        "blur_sigma": blur,
+                        "latency_ms": latency_ms,
+                        "peak_vram_mb": peak_vram_mb,
+                        **metrics,
+                    }
+                )
+
+                # Save qualitative match visualizations for a representative daytime pair
+                if sweep_name == "rotation" and angle in (0, 15) and pair_id == vis_pair_id:
+                    fig_name = f"matches_{matcher_name}_{pair_id}_rot{int(angle)}.png"
+                    title = (
+                        f"{matcher_name.upper()} | {pair_id} | rot={int(angle)} deg | "
+                        f"matches={metrics['num_matches']}, inliers={metrics['num_inliers']}, "
+                        f"err={metrics['corner_err_px']} px, {latency_ms} ms"
+                    )
+                    save_match_visualization(img0, img1_warped, pts0, pts1, title, figures_dir / fig_name)
 
     df = pd.DataFrame(rows)
     csv_path = results_dir / "metrics.csv"
     df.to_csv(csv_path, index=False)
 
-    plot_rotation_stress_curve(df, figures_dir / f"{args.matcher}_rotation_stress.png")
-
-    print("\n=== Benchmark Summary ===")
-    print(
-        df[
-            [
-                "modality_case",
-                "sweep",
-                "angle_deg",
-                "scale",
-                "blur_sigma",
-                "num_matches",
-                "num_inliers",
-                "corner_err_px",
-                "sr_10px",
-                "latency_ms",
-            ]
-        ].to_string(index=False)
+    plot_name = (
+        f"{args.matchers[0]}_rotation_stress.png"
+        if len(args.matchers) == 1
+        else "comparison_rotation_stress.png"
     )
-    print(f"\n[OK] Metrics saved to: {csv_path}")
-    print(f"[OK] Figures saved to: {figures_dir}")
+    plot_rotation_stress_curve(df, figures_dir / plot_name)
+
+    # Print aggregated summary by matcher and perturbation condition
+    agg = (
+        df.groupby(["matcher", "sweep", "angle_deg", "scale", "blur_sigma"])
+        .agg(
+            mean_matches=("num_matches", "mean"),
+            mean_inliers=("num_inliers", "mean"),
+            median_err_px=("corner_err_px", "median"),
+            sr_10px=("sr_10px", "mean"),
+            mean_ms=("latency_ms", "mean"),
+            vram_mb=("peak_vram_mb", "max"),
+        )
+        .reset_index()
+    )
+    print("\n=== Aggregated Benchmark Summary (across all pairs) ===")
+    print(agg.to_string(index=False))
+    print(f"\n[OK] Full per-pair metrics saved to: {csv_path}")
+    print(f"[OK] Comparison figure saved to: {figures_dir / plot_name}")
 
 
 if __name__ == "__main__":

@@ -31,11 +31,14 @@ def evaluate_matches(
             "sr_10px": False,
         }
 
+    ransac_method = getattr(cv2, "USAC_MAGSAC", cv2.RANSAC)
     H_est, mask = cv2.findHomography(
         pts0.astype(np.float32),
         pts1.astype(np.float32),
-        cv2.RANSAC,
+        ransac_method,
         ransacReprojThreshold=ransac_thresh,
+        maxIters=10000,
+        confidence=0.9999,
     )
 
     if H_est is None or mask is None:
