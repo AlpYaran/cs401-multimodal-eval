@@ -1,201 +1,356 @@
-import os
+import argparse
+import sys
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
-METRICS_PATH = "results/metrics.csv"
-FIG_DIR = "results/figures"
-SUMMARY_MD_PATH = "results/summary_tables.md"
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-os.makedirs(FIG_DIR, exist_ok=True)
+from evaluate import compute_corner_auc
 
-df = pd.read_csv(METRICS_PATH)
-df["scene_type"] = df["pair_id"].str[-1].map({"D": "Day", "N": "Night"})
-df["sr_25px"] = df["corner_err_px"] < 25.0
-df["sr_50px"] = df["corner_err_px"] < 50.0
-df["is_inf"] = np.isinf(df["corner_err_px"])
+MATCHER_ORDER = [
+    "sift",
+    "lightglue_superpoint",
+    "eloftr",
+    "matchanything_eloftr",
+    "xoftr",
+    "roma",
+    "matchanything_roma",
+]
 
-MATCHER_ORDER = ["sift", "lightglue_superpoint", "eloftr", "matchanything_eloftr"]
 LABELS = {
     "sift": "SIFT",
     "lightglue_superpoint": "LightGlue+SP",
     "eloftr": "EfficientLoFTR",
     "matchanything_eloftr": "MatchAnything-ELoFTR",
+    "xoftr": "XoFTR",
+    "roma": "RoMa",
+    "matchanything_roma": "MatchAnything-RoMa",
 }
+
 COLORS = {
-    "sift": "#d62728",
+    "sift": "#7f7f7f",
     "lightglue_superpoint": "#ff7f0e",
     "eloftr": "#1f77b4",
-    "matchanything_eloftr": "#2ca02c",
+    "matchanything_eloftr": "#17becf",
+    "xoftr": "#9467bd",
+    "roma": "#d62728",
+    "matchanything_roma": "#2ca02c",
 }
 
-unp = df[
-    (df["sweep"] == "rotation")
-    & (df["angle_deg"] == 0.0)
-    & (df["scale"] == 1.0)
-    & (df["blur_sigma"] == 0.0)
-].copy()
 
-
-def summarize(sub_df):
+def summarize_block(df_sub: pd.DataFrame, matchers: list[str]) -> pd.DataFrame:
     rows = []
-    for m in MATCHER_ORDER:
-        g = sub_df[sub_df["matcher"] == m]
-        rows.append({
-            "Matcher": LABELS[m],
-            "Runs": len(g),
-            "Med. Latency (ms)": round(g["latency_ms"].median(), 1),
-            "Mean Inliers": round(g["num_inliers"].mean(), 1),
-            "Mean Inlier Ratio": f"{g['inlier_ratio'].mean()*100:.1f}%",
-            "Med. Corner Err (px)": round(g["corner_err_px"].median(), 1),
-            "Failed (inf)": int(g["is_inf"].sum()),
-            "SR@10px": f"{g['sr_10px'].mean()*100:.1f}%",
-            "SR@25px": f"{g['sr_25px'].mean()*100:.1f}%",
-            "SR@50px": f"{g['sr_50px'].mean()*100:.1f}%",
-        })
+    for m in matchers:
+        g = df_sub[df_sub["matcher"] == m]
+        if g.empty:
+            continue
+        errs = g["corner_err_px"].to_numpy(dtype=np.float64)
+        finite_errs = errs[np.isfinite(errs)]
+        aucs = compute_corner_auc(errs)
+        rows.append(
+            {
+                "Matcher": LABELS.get(m, m),
+                "Runs": len(g),
+                "Med. Err (px)": round(float(np.median(errs)), 2),
+                "Mean Finite Err (px)": round(float(np.mean(finite_errs)), 2) if len(finite_errs) else float("inf"),
+                "AUC@5": aucs["auc_5px"],
+                "AUC@10": aucs["auc_10px"],
+                "AUC@20": aucs["auc_20px"],
+                "SR@5px (%)": round(float(g["sr_5px"].mean() * 100.0), 1),
+                "SR@10px (%)": round(float(g["sr_10px"].mean() * 100.0), 1),
+                "SR@20px (%)": round(float(g["sr_20px"].mean() * 100.0), 1),
+                "Mean Inliers": round(float(g["num_inliers"].mean()), 1),
+                "Inlier Ratio (%)": round(float(g["inlier_ratio"].mean() * 100.0), 1),
+                "Med. Lat (ms)": round(float(g["latency_ms"].median()), 1),
+                "Peak VRAM (MB)": round(float(g["peak_vram_mb"].max()), 0),
+                "Failed (inf)": int(np.isinf(errs).sum()),
+            }
+        )
     return pd.DataFrame(rows)
 
 
-tbl_all = summarize(df)
-tbl_unp = summarize(unp)
-tbl_day_night = (
-    unp.pivot_table(
-        index="matcher", columns="scene_type", values="corner_err_px", aggfunc="median"
-    )
-    .reindex(MATCHER_ORDER)
-    .rename(index=LABELS)
-    .round(1)
-    .reset_index()
-    .rename(columns={"matcher": "Matcher", "Day": "Day Med. Err (px)", "Night": "Night Med. Err (px)"})
-)
+def build_condition_pivot(df: pd.DataFrame, matchers: list[str], metric: str) -> pd.DataFrame:
+    cond_order = list(dict.fromkeys(df["cond_id"].tolist()))
+    rows = []
+    for cid in cond_order:
+        sub = df[df["cond_id"] == cid]
+        row = {"Condition": cid, "Sweep": sub["sweep"].iloc[0], "Setting": sub["param_label"].iloc[0]}
+        for m in matchers:
+            g = sub[sub["matcher"] == m]
+            if g.empty:
+                row[LABELS.get(m, m)] = np.nan
+            elif metric == "auc_10":
+                row[LABELS.get(m, m)] = compute_corner_auc(g["corner_err_px"].to_numpy())["auc_10px"]
+            elif metric == "med_err":
+                val = float(np.median(g["corner_err_px"].to_numpy()))
+                row[LABELS.get(m, m)] = round(val, 2) if np.isfinite(val) else float("inf")
+            elif metric == "sr_10":
+                row[LABELS.get(m, m)] = round(float(g["sr_10px"].mean() * 100.0), 1)
+        rows.append(row)
+    return pd.DataFrame(rows)
 
-with open(SUMMARY_MD_PATH, "w", encoding="utf-8") as f:
-    f.write("# Benchmark Summary Tables\n\n")
-    f.write("## 1. Overall Performance (All 8 Conditions, 80 Runs / Matcher)\n\n")
-    f.write(tbl_all.to_markdown(index=False) + "\n\n")
-    f.write("## 2. Unperturbed RGB-TIR Pairs (0 deg, 1.0x, blur=0; 10 Pairs)\n\n")
-    f.write(tbl_unp.to_markdown(index=False) + "\n\n")
-    f.write("## 3. Day vs. Night Breakdown (Unperturbed, 5 Day / 5 Night)\n\n")
-    f.write(tbl_day_night.to_markdown(index=False) + "\n")
 
-print(f"Saved tables to {SUMMARY_MD_PATH}")
+def plot_overall_and_pareto(df: pd.DataFrame, matchers: list[str], out_path: Path) -> None:
+    id_df = df[df["cond_id"] == "identity"]
+    auc_all = [compute_corner_auc(df[df["matcher"] == m]["corner_err_px"].to_numpy())["auc_10px"] for m in matchers]
+    auc_id = [compute_corner_auc(id_df[id_df["matcher"] == m]["corner_err_px"].to_numpy())["auc_10px"] for m in matchers]
+    lats = [float(df[df["matcher"] == m]["latency_ms"].median()) for m in matchers]
+    names = [LABELS.get(m, m) for m in matchers]
 
-# --- Figure 1: Rotation Stress (Updated) ---
-fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), dpi=200)
-rot = df[df["sweep"] == "rotation"]
-angles = sorted(rot["angle_deg"].unique())
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.0), dpi=200)
+    x = np.arange(len(matchers))
+    w = 0.36
 
-for m in MATCHER_ORDER:
-    g = rot[rot["matcher"] == m].groupby("angle_deg")
-    ir = g["inlier_ratio"].mean().reindex(angles)
-    err = g["corner_err_px"].median().reindex(angles)
-    err_capped = err.replace(np.inf, 150.0).clip(upper=150.0)
+    b1 = axes[0].bar(x - w / 2, auc_id, width=w, label="Identity (0 deg, 1.0x)", color="#2ca02c")
+    b2 = axes[0].bar(x + w / 2, auc_all, width=w, label="All 14 Conditions", color="#1f77b4")
+    for bars in (b1, b2):
+        for bar in bars:
+            h = bar.get_height()
+            axes[0].text(bar.get_x() + bar.get_width() / 2, h + 1.0, f"{h:.1f}", ha="center", va="bottom", fontsize=7.5)
 
-    axes[0].plot(angles, ir, marker="o", lw=2, color=COLORS[m], label=LABELS[m])
-    axes[1].plot(angles, err_capped, marker="s", lw=2, color=COLORS[m], label=LABELS[m])
+    axes[0].set_title("Optical-SAR Homography Accuracy (AUC@10px)")
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(names, rotation=20, ha="right", fontsize=8.5)
+    axes[0].set_ylabel("AUC@10px (%)")
+    axes[0].set_ylim(0, max(max(auc_id + auc_all) * 1.18, 20))
+    axes[0].grid(True, axis="y", linestyle="--", alpha=0.45)
+    axes[0].legend()
 
-axes[0].set_title("Mean RANSAC Inlier Ratio vs. Rotation")
-axes[0].set_xlabel("Rotation Angle (deg)")
-axes[0].set_ylabel("Inlier Ratio")
-axes[0].set_ylim(-0.02, 1.02)
-axes[0].grid(True, linestyle="--", alpha=0.5)
-axes[0].legend()
+    for m, lat, score in zip(matchers, lats, auc_all):
+        axes[1].scatter(lat, score, s=110, color=COLORS.get(m, "#333333"), edgecolors="black", zorder=3)
+        axes[1].annotate(
+            LABELS.get(m, m),
+            (lat, score),
+            textcoords="offset points",
+            xytext=(6, 5),
+            fontsize=8.5,
+        )
 
-axes[1].axhline(10, color="red", linestyle=":", lw=1.2, label="10 px threshold")
-axes[1].axhline(25, color="gray", linestyle="--", lw=1.0, label="25 px threshold")
-axes[1].set_title("Median Corner Error vs. Rotation (capped at 150 px; inf=150)")
-axes[1].set_xlabel("Rotation Angle (deg)")
-axes[1].set_ylabel("Median Corner Error (px)")
-axes[1].set_ylim(0, 158)
-axes[1].grid(True, linestyle="--", alpha=0.5)
-axes[1].legend(fontsize=8)
+    axes[1].set_xscale("log")
+    axes[1].set_title("Accuracy vs. Speed Trade-off (All Conditions)")
+    axes[1].set_xlabel("Median Inference Latency (ms / pair, log scale)")
+    axes[1].set_ylabel("Overall AUC@10px (%)")
+    axes[1].grid(True, which="both", linestyle="--", alpha=0.45)
 
-plt.tight_layout()
-plt.savefig(os.path.join(FIG_DIR, "comparison_rotation_stress.png"))
-plt.close()
+    plt.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
 
-# --- Figure 2: Scale & Blur Stress ---
-fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), dpi=200)
-scale_conds = [(0.85, "0.85x"), (1.0, "1.0x"), (1.15, "1.15x")]
-blur_conds = [(0.0, "σ=0.0"), (1.5, "σ=1.5"), (3.0, "σ=3.0")]
 
-x_s = np.arange(len(scale_conds))
-x_b = np.arange(len(blur_conds))
-w = 0.19
+def plot_rotation_stress(df: pd.DataFrame, matchers: list[str], out_path: Path) -> None:
+    rot_df = df[df["sweep"].isin(["identity", "rotation"])]
+    angles = sorted(rot_df["angle_deg"].unique())
+    if len(angles) < 2:
+        return
 
-for idx, m in enumerate(MATCHER_ORDER):
-    s_vals = []
-    for sc, _ in scale_conds:
-        sub = unp if sc == 1.0 else df[(df["sweep"] == "scale") & (df["scale"] == sc)]
-        val = sub[sub["matcher"] == m]["corner_err_px"].median()
-        s_vals.append(min(150.0, 150.0 if np.isinf(val) else val))
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.8), dpi=200)
+    for m in matchers:
+        sub = rot_df[rot_df["matcher"] == m]
+        aucs = []
+        errs = []
+        for ang in angles:
+            g = sub[sub["angle_deg"] == ang]
+            aucs.append(compute_corner_auc(g["corner_err_px"].to_numpy())["auc_10px"])
+            med = float(np.median(g["corner_err_px"].to_numpy()))
+            errs.append(min(150.0, 150.0 if not np.isfinite(med) else med))
 
-    b_vals = []
-    for bl, _ in blur_conds:
-        sub = unp if bl == 0.0 else df[(df["sweep"] == "blur") & (df["blur_sigma"] == bl)]
-        val = sub[sub["matcher"] == m]["corner_err_px"].median()
-        b_vals.append(min(150.0, 150.0 if np.isinf(val) else val))
+        axes[0].plot(angles, aucs, marker="o", lw=2.0, color=COLORS.get(m), label=LABELS.get(m, m))
+        axes[1].plot(angles, errs, marker="s", lw=2.0, color=COLORS.get(m), label=LABELS.get(m, m))
 
-    offset = (idx - 1.5) * w
-    axes[0].bar(x_s + offset, s_vals, width=w, color=COLORS[m], label=LABELS[m])
-    axes[1].bar(x_b + offset, b_vals, width=w, color=COLORS[m], label=LABELS[m])
+    axes[0].set_title("Rotation Stress: AUC@10px vs. Angle")
+    axes[0].set_xlabel("Rotation Angle (deg)")
+    axes[0].set_ylabel("AUC@10px (%)")
+    axes[0].set_xticks(angles)
+    axes[0].grid(True, linestyle="--", alpha=0.45)
+    axes[0].legend(fontsize=8)
 
-axes[0].set_title("Median Corner Error vs. Scale (capped at 150 px)")
-axes[0].set_xticks(x_s)
-axes[0].set_xticklabels([lbl for _, lbl in scale_conds])
-axes[0].set_ylabel("Median Corner Error (px)")
-axes[0].set_ylim(0, 160)
-axes[0].grid(True, axis="y", linestyle="--", alpha=0.5)
-axes[0].legend(fontsize=8)
+    axes[1].axhline(10.0, color="red", linestyle=":", lw=1.2, label="10 px threshold")
+    axes[1].set_title("Rotation Stress: Median Corner Error (capped at 150 px)")
+    axes[1].set_xlabel("Rotation Angle (deg)")
+    axes[1].set_ylabel("Median Corner Error (px)")
+    axes[1].set_xticks(angles)
+    axes[1].set_ylim(0, 158)
+    axes[1].grid(True, linestyle="--", alpha=0.45)
+    axes[1].legend(fontsize=8)
 
-axes[1].set_title("Median Corner Error vs. Gaussian Blur (capped at 150 px)")
-axes[1].set_xticks(x_b)
-axes[1].set_xticklabels([lbl for _, lbl in blur_conds])
-axes[1].set_ylabel("Median Corner Error (px)")
-axes[1].set_ylim(0, 160)
-axes[1].grid(True, axis="y", linestyle="--", alpha=0.5)
-axes[1].legend(fontsize=8)
+    plt.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
 
-plt.tight_layout()
-plt.savefig(os.path.join(FIG_DIR, "comparison_scale_blur_stress.png"))
-plt.close()
 
-# --- Figure 3: Day vs. Night & Multi-Threshold SR ---
-fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), dpi=200)
-x_m = np.arange(len(MATCHER_ORDER))
-w2 = 0.35
+def plot_scale_and_perspective(df: pd.DataFrame, matchers: list[str], out_path: Path) -> None:
+    scale_df = df[df["sweep"].isin(["identity", "scale"])]
+    scales = sorted(scale_df["scale"].unique())
 
-day_errs = [min(150.0, unp[(unp["matcher"] == m) & (unp["scene_type"] == "Day")]["corner_err_px"].median()) for m in MATCHER_ORDER]
-night_errs = [min(150.0, unp[(unp["matcher"] == m) & (unp["scene_type"] == "Night")]["corner_err_px"].median()) for m in MATCHER_ORDER]
+    persp_df = df[df["sweep"].isin(["identity", "perspective"])]
+    shifts = sorted(persp_df["perspective_shift_px"].unique())
 
-axes[0].bar(x_m - w2/2, day_errs, width=w2, label="Day (5 pairs)", color="#4c78a8")
-axes[0].bar(x_m + w2/2, night_errs, width=w2, label="Night (5 pairs)", color="#f58518")
-axes[0].set_title("Unperturbed Median Corner Error: Day vs. Night (capped at 150 px)")
-axes[0].set_xticks(x_m)
-axes[0].set_xticklabels([LABELS[m] for m in MATCHER_ORDER], rotation=12)
-axes[0].set_ylabel("Median Corner Error (px)")
-axes[0].set_ylim(0, 160)
-axes[0].grid(True, axis="y", linestyle="--", alpha=0.5)
-axes[0].legend()
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 4.8), dpi=200)
 
-sr10 = [unp[unp["matcher"] == m]["sr_10px"].mean() * 100 for m in MATCHER_ORDER]
-sr25 = [unp[unp["matcher"] == m]["sr_25px"].mean() * 100 for m in MATCHER_ORDER]
-sr50 = [unp[unp["matcher"] == m]["sr_50px"].mean() * 100 for m in MATCHER_ORDER]
-w3 = 0.25
+    for m in matchers:
+        s_vals = [
+            compute_corner_auc(scale_df[(scale_df["matcher"] == m) & (scale_df["scale"] == sc)]["corner_err_px"].to_numpy())["auc_10px"]
+            for sc in scales
+        ]
+        axes[0].plot(scales, s_vals, marker="o", lw=2.0, color=COLORS.get(m), label=LABELS.get(m, m))
 
-axes[1].bar(x_m - w3, sr10, width=w3, label="SR@10px", color="#e45756")
-axes[1].bar(x_m, sr25, width=w3, label="SR@25px", color="#72b7b2")
-axes[1].bar(x_m + w3, sr50, width=w3, label="SR@50px", color="#54a24b")
-axes[1].set_title("Unperturbed Success Rate Across Pixel Thresholds")
-axes[1].set_xticks(x_m)
-axes[1].set_xticklabels([LABELS[m] for m in MATCHER_ORDER], rotation=12)
-axes[1].set_ylabel("Success Rate (%)")
-axes[1].set_ylim(0, 100)
-axes[1].grid(True, axis="y", linestyle="--", alpha=0.5)
-axes[1].legend()
+    axes[0].set_title("Scale Stress: AUC@10px vs. Scale Factor")
+    axes[0].set_xlabel("Scale Factor")
+    axes[0].set_ylabel("AUC@10px (%)")
+    axes[0].set_xticks(scales)
+    axes[0].set_xticklabels([f"{s:.2f}x" for s in scales])
+    axes[0].grid(True, linestyle="--", alpha=0.45)
+    axes[0].legend(fontsize=8)
 
-plt.tight_layout()
-plt.savefig(os.path.join(FIG_DIR, "comparison_day_night.png"))
-plt.close()
+    x_p = np.arange(len(shifts))
+    w = 0.8 / max(len(matchers), 1)
+    for idx, m in enumerate(matchers):
+        p_vals = [
+            compute_corner_auc(
+                persp_df[(persp_df["matcher"] == m) & (persp_df["perspective_shift_px"] == sh)]["corner_err_px"].to_numpy()
+            )["auc_10px"]
+            for sh in shifts
+        ]
+        offset = (idx - (len(matchers) - 1) / 2.0) * w
+        axes[1].bar(x_p + offset, p_vals, width=w, color=COLORS.get(m), label=LABELS.get(m, m))
 
-print("Saved all 3 figures to", FIG_DIR)
+    axes[1].set_title("4-Corner Perspective Stress: AUC@10px")
+    axes[1].set_xticks(x_p)
+    axes[1].set_xticklabels(["Identity (0 px)" if sh == 0 else f"+/-{int(sh)} px" for sh in shifts])
+    axes[1].set_ylabel("AUC@10px (%)")
+    axes[1].grid(True, axis="y", linestyle="--", alpha=0.45)
+    axes[1].legend(fontsize=8)
+
+    plt.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_degradations(df: pd.DataFrame, matchers: list[str], out_path: Path) -> None:
+    deg_conds = ["identity"] + [c for c in dict.fromkeys(df[df["sweep"] == "degradation"]["cond_id"].tolist())]
+    deg_labels = []
+    for cid in deg_conds:
+        sub = df[df["cond_id"] == cid]
+        deg_labels.append("Identity" if cid == "identity" else str(sub["param_label"].iloc[0]))
+
+    fig, ax = plt.subplots(figsize=(11.5, 4.8), dpi=200)
+    x = np.arange(len(deg_conds))
+    w = 0.8 / max(len(matchers), 1)
+
+    for idx, m in enumerate(matchers):
+        vals = [
+            compute_corner_auc(df[(df["matcher"] == m) & (df["cond_id"] == cid)]["corner_err_px"].to_numpy())["auc_10px"]
+            for cid in deg_conds
+        ]
+        offset = (idx - (len(matchers) - 1) / 2.0) * w
+        ax.bar(x + offset, vals, width=w, color=COLORS.get(m), label=LABELS.get(m, m))
+
+    ax.set_title("Radiometric & SAR Degradation Stress: AUC@10px")
+    ax.set_xticks(x)
+    ax.set_xticklabels(deg_labels)
+    ax.set_ylabel("AUC@10px (%)")
+    ax.grid(True, axis="y", linestyle="--", alpha=0.45)
+    ax.legend(fontsize=8, ncol=2)
+
+    plt.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_error_cdf(df: pd.DataFrame, matchers: list[str], out_path: Path) -> None:
+    thresholds = np.linspace(0.0, 50.0, 200)
+    id_df = df[df["cond_id"] == "identity"]
+
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.8), dpi=200)
+    for ax, sub, title in [
+        (axes[0], id_df, "Cumulative Accuracy Curve (Identity Baseline)"),
+        (axes[1], df, "Cumulative Accuracy Curve (All 14 Conditions)"),
+    ]:
+        for m in matchers:
+            errs = sub[sub["matcher"] == m]["corner_err_px"].to_numpy(dtype=np.float64)
+            cdf = [(errs < t).mean() * 100.0 for t in thresholds]
+            ax.plot(thresholds, cdf, lw=2.0, color=COLORS.get(m), label=LABELS.get(m, m))
+        ax.axvline(5.0, color="gray", linestyle=":", lw=1.0)
+        ax.axvline(10.0, color="red", linestyle="--", lw=1.0)
+        ax.axvline(20.0, color="gray", linestyle=":", lw=1.0)
+        ax.set_title(title)
+        ax.set_xlabel("Corner Reprojection Error Threshold (px)")
+        ax.set_ylabel("Success Rate (%)")
+        ax.set_xlim(0, 50)
+        ax.set_ylim(0, 102)
+        ax.grid(True, linestyle="--", alpha=0.45)
+        ax.legend(fontsize=8)
+
+    plt.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Analyze Optical-SAR benchmark results and generate report figures.")
+    parser.add_argument("--metrics", type=str, default=str(ROOT_DIR / "results" / "metrics.csv"))
+    parser.add_argument("--out-dir", type=str, default=str(ROOT_DIR / "results"))
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    fig_dir = out_dir / "figures"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+
+    df = pd.read_csv(args.metrics)
+    present = [m for m in MATCHER_ORDER if m in df["matcher"].unique()]
+    extra = [m for m in df["matcher"].unique() if m not in present]
+    matchers = present + extra
+
+    tbl_all = summarize_block(df, matchers)
+    tbl_id = summarize_block(df[df["cond_id"] == "identity"], matchers)
+    tbl_auc10 = build_condition_pivot(df, matchers, metric="auc_10")
+    tbl_mederr = build_condition_pivot(df, matchers, metric="med_err")
+    tbl_sr10 = build_condition_pivot(df, matchers, metric="sr_10")
+
+    summary_md = out_dir / "summary_tables.md"
+    with open(summary_md, "w", encoding="utf-8") as f:
+        f.write("# Optical-SAR Zero-Shot Benchmark Summary\n\n")
+        f.write(f"- **Pairs evaluated:** {df['pair_id'].nunique()}\n")
+        f.write(f"- **Conditions:** {df['cond_id'].nunique()}\n")
+        f.write(f"- **Models:** {', '.join(LABELS.get(m, m) for m in matchers)}\n\n")
+
+        f.write("## 1. Overall Performance (All Conditions)\n\n")
+        f.write(tbl_all.to_markdown(index=False) + "\n\n")
+
+        f.write("## 2. Identity Baseline (Unperturbed Optical-SAR Pairs)\n\n")
+        f.write(tbl_id.to_markdown(index=False) + "\n\n")
+
+        f.write("## 3. Per-Condition AUC@10px (%)\n\n")
+        f.write(tbl_auc10.to_markdown(index=False) + "\n\n")
+
+        f.write("## 4. Per-Condition Median Corner Error (px)\n\n")
+        f.write(tbl_mederr.to_markdown(index=False) + "\n\n")
+
+        f.write("## 5. Per-Condition Success Rate SR@10px (%)\n\n")
+        f.write(tbl_sr10.to_markdown(index=False) + "\n")
+
+    tbl_all.to_csv(out_dir / "table_overall.csv", index=False)
+    tbl_id.to_csv(out_dir / "table_identity.csv", index=False)
+    tbl_auc10.to_csv(out_dir / "table_per_condition_auc10.csv", index=False)
+    tbl_mederr.to_csv(out_dir / "table_per_condition_mederr.csv", index=False)
+
+    plot_overall_and_pareto(df, matchers, fig_dir / "fig1_overall_accuracy_vs_latency.png")
+    plot_rotation_stress(df, matchers, fig_dir / "fig2_rotation_stress.png")
+    plot_scale_and_perspective(df, matchers, fig_dir / "fig3_scale_perspective_stress.png")
+    plot_degradations(df, matchers, fig_dir / "fig4_radiometric_degradation.png")
+    plot_error_cdf(df, matchers, fig_dir / "fig5_error_cdf.png")
+
+    print(f"[OK] Summary tables saved to: {summary_md}")
+    print(f"[OK] 5 report figures saved to: {fig_dir}")
+
+
+if __name__ == "__main__":
+    main()

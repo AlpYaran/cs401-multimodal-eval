@@ -1,13 +1,25 @@
 experiment:
-  name: "rgb_tir_stress_benchmark"
+  name: "optical_sar_zero_shot_benchmark"
+  modality: "optical_sar"
+  dataset_manifest: "data/os_512_test/manifest.csv"
   seed: 42
 
 perturbations:
-  rotations_deg: [0, 15, 30, 45]
-  scales: [1.0, 0.85, 1.15]
-  blur_sigmas: [0.0, 1.5, 3.0]
+  rotations_deg: [0, 15, 30, 45, 90]
+  scales: [0.75, 0.85, 1.15, 1.30]
+  perspective_shifts_px: [24, 48]
+  blur_sigmas: [2.0]
+  speckle_looks: [4.0]
+  contrast_gammas: [1.6]
 
 evaluation:
   ransac_reproj_threshold: 3.0
   min_matches: 4
-  sr_thresholds_px: [5.0, 10.0]
+  auc_thresholds_px: [5.0, 10.0, 20.0]
+  sr_thresholds_px: [5.0, 10.0, 20.0]
+  border_margin_px: 16
+
+visualization:
+  # Representative pair IDs for side-by-side multi-model visual panels
+  sample_pair_ids: ["os_0000", "os_0010", "os_0025"]
+  conditions: ["identity", "rot_30", "persp_24"]

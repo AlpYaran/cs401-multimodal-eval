@@ -1,0 +1,15 @@
+Condition,Sweep,Setting,SIFT,LightGlue+SP,EfficientLoFTR,MatchAnything-ELoFTR,XoFTR,RoMa,MatchAnything-RoMa
+identity,identity,0 deg,0.0,11.36,2.68,7.36,33.31,11.51,47.69
+rot_15,rotation,15 deg,0.0,5.32,0.0,0.0,11.24,10.54,35.37
+rot_30,rotation,30 deg,0.0,1.03,0.0,0.0,3.54,3.64,32.19
+rot_45,rotation,45 deg,0.0,0.0,0.0,0.0,0.69,0.02,26.04
+rot_90,rotation,90 deg,0.0,0.0,0.0,0.0,0.0,0.0,37.99
+scale_0p75,scale,0.75x,0.0,12.7,0.39,7.77,32.95,2.76,45.33
+scale_0p85,scale,0.85x,0.0,13.03,0.09,3.63,32.03,5.32,45.01
+scale_1p15,scale,1.15x,0.0,4.15,0.06,0.26,12.71,5.85,26.36
+scale_1p30,scale,1.30x,0.0,0.71,0.0,0.12,4.26,1.96,9.81
+persp_24,perspective,+/-24 px,0.0,10.14,0.0,0.36,25.35,13.68,38.13
+persp_48,perspective,+/-48 px,0.0,8.09,0.0,0.08,22.2,10.27,36.13
+blur_2p0,degradation,blur s=2.0,0.0,14.65,1.23,2.5,29.16,29.51,45.92
+speckle_L4,degradation,speckle L=4,0.0,4.47,0.25,5.44,15.7,7.14,43.09
+contrast_g1p6,degradation,gamma=1.6,0.0,11.34,3.12,7.83,40.42,7.41,47.62

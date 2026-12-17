@@ -3,33 +3,51 @@ import cv2
 import numpy as np
 
 
+def compute_corner_auc(
+    errors: np.ndarray | list[float], thresholds: tuple[float, ...] = (5.0, 10.0, 20.0)
+) -> dict[str, float]:
+    """
+    Compute exact Area Under the Cumulative Accuracy Curve (AUC@t, in %)
+    for homography corner reprojection errors:
+        AUC@t = (1 / N) * sum_i max(0, 1 - e_i / t) * 100
+    """
+    arr = np.asarray(errors, dtype=np.float64)
+    if arr.size == 0:
+        return {f"auc_{int(t)}px": 0.0 for t in thresholds}
+
+    arr = np.where(np.isnan(arr), np.inf, arr)
+    out: dict[str, float] = {}
+    for t in thresholds:
+        scores = np.where(np.isfinite(arr), np.maximum(0.0, 1.0 - arr / float(t)), 0.0)
+        out[f"auc_{int(t)}px"] = round(float(np.mean(scores) * 100.0), 2)
+    return out
+
+
 def evaluate_matches(
     pts0: np.ndarray,
     pts1: np.ndarray,
     H_gt: np.ndarray,
     img_shape: tuple[int, int],
     ransac_thresh: float = 3.0,
-) -> dict:
+    return_details: bool = False,
+) -> dict | tuple[dict, np.ndarray | None, np.ndarray | None]:
     """
-    Evaluate predicted keypoint correspondences against a known ground-truth homography.
-
-    Args:
-        pts0: (N, 2) matched point coordinates in the source image.
-        pts1: (N, 2) matched point coordinates in the target image.
-        H_gt: Ground-truth 3x3 homography mapping img0 -> img1.
-        img_shape: (height, width) of the source image.
-        ransac_thresh: Reprojection error threshold (px) for RANSAC.
+    Evaluate predicted correspondences against a known ground-truth homography.
+    Returns metric dict (and optionally H_est, inlier_mask for visualization).
     """
     num_matches = int(len(pts0))
+    fail_metrics = {
+        "num_matches": num_matches,
+        "num_inliers": 0,
+        "inlier_ratio": 0.0,
+        "corner_err_px": float("inf"),
+        "sr_5px": False,
+        "sr_10px": False,
+        "sr_20px": False,
+    }
+
     if num_matches < 4:
-        return {
-            "num_matches": num_matches,
-            "num_inliers": 0,
-            "inlier_ratio": 0.0,
-            "corner_err_px": float("inf"),
-            "sr_5px": False,
-            "sr_10px": False,
-        }
+        return (fail_metrics, None, None) if return_details else fail_metrics
 
     ransac_method = getattr(cv2, "USAC_MAGSAC", cv2.RANSAC)
     H_est, mask = cv2.findHomography(
@@ -41,17 +59,11 @@ def evaluate_matches(
         confidence=0.9999,
     )
 
-    if H_est is None or mask is None:
-        return {
-            "num_matches": num_matches,
-            "num_inliers": 0,
-            "inlier_ratio": 0.0,
-            "corner_err_px": float("inf"),
-            "sr_5px": False,
-            "sr_10px": False,
-        }
+    if H_est is None or mask is None or not np.isfinite(H_est).all():
+        return (fail_metrics, None, None) if return_details else fail_metrics
 
-    num_inliers = int(mask.ravel().sum())
+    inlier_mask = mask.ravel().astype(bool)
+    num_inliers = int(inlier_mask.sum())
     inlier_ratio = num_inliers / max(num_matches, 1)
 
     h, w = img_shape
@@ -61,16 +73,21 @@ def evaluate_matches(
 
     gt_corners = cv2.perspectiveTransform(corners, H_gt).reshape(-1, 2)
     est_corners = cv2.perspectiveTransform(corners, H_est).reshape(-1, 2)
-    corner_err = float(np.mean(np.linalg.norm(gt_corners - est_corners, axis=1)))
 
-    return {
+    if not np.isfinite(est_corners).all():
+        return (fail_metrics, None, None) if return_details else fail_metrics
+
+    corner_err = float(np.mean(np.linalg.norm(gt_corners - est_corners, axis=1)))
+    metrics = {
         "num_matches": num_matches,
         "num_inliers": num_inliers,
         "inlier_ratio": round(inlier_ratio, 4),
         "corner_err_px": round(corner_err, 3),
         "sr_5px": corner_err < 5.0,
         "sr_10px": corner_err < 10.0,
+        "sr_20px": corner_err < 20.0,
     }
+    return (metrics, H_est, inlier_mask) if return_details else metrics
 
 
 def run_sift_baseline(
@@ -87,7 +104,7 @@ def run_sift_baseline(
 
     if des0 is None or des1 is None or len(kp0) < 2 or len(kp1) < 2:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return np.empty((0, 2)), np.empty((0, 2)), round(elapsed_ms, 2)
+        return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float32), round(elapsed_ms, 2)
 
     bf = cv2.BFMatcher(cv2.NORM_L2)
     raw_matches = bf.knnMatch(des0, des1, k=2)
@@ -101,4 +118,6 @@ def run_sift_baseline(
                 pts1.append(kp1[m.trainIdx].pt)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    if not pts0:
+        return np.empty((0, 2), dtype=np.float32), np.empty((0, 2), dtype=np.float32), round(elapsed_ms, 2)
     return np.array(pts0, dtype=np.float32), np.array(pts1, dtype=np.float32), round(elapsed_ms, 2)

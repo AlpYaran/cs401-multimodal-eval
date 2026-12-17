@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project datasets & model weights
+data/
+*.pth
+*.pt
+*.ckpt
+*.zip
+*.tar.gz

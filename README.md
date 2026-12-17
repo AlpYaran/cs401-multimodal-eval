@@ -1,77 +1,54 @@
-# CS 401 — Cross-Modality Image Matching Benchmark & Failure-Mode Analysis
+# CS 401 — Deep Learning-Based Optical–SAR Image Matching for Remote Sensing
 
-This repository contains an independent empirical evaluation of feature matching methods (**SIFT**, **LightGlue+SuperPoint**, **EfficientLoFTR**, and **MatchAnything-ELoFTR**) on aligned Visible–Thermal (RGB–TIR) image pairs from the **MSRS** dataset.
+This repository contains a reproducible zero-shot evaluation prototype and benchmark comparing seven classical and deep learning-based image matchers on aligned **Optical (RGB)–SAR** remote sensing image pairs from the **OSdataset** (`512×512` official test split, 424 pairs).
 
-## Scope & Motivation
-Cross-modality feature matching suffers from severe appearance gaps between RGB and TIR sensors where classical detector-based methods degrade. This study evaluates accuracy, robustness under controlled geometric and photometric perturbations, Day vs. Night performance, inference latency, and GPU memory trade-offs.
+## Models Evaluated
+- **Classical:** `SIFT` + Lowe ratio test (`0.75`)
+- **Learned Sparse:** `SuperPoint + LightGlue`
+- **Detector-Free Transformer:** `EfficientLoFTR`, `MatchAnything-ELoFTR`, `XoFTR`
+- **Dense:** `RoMa`, `MatchAnything-RoMa`
 
 ## Evaluation Protocol
-- **Models:**
-  - Classical detector-based baseline: **SIFT** + Lowe ratio test (`0.75`)
-  - Deep sparse matcher: **LightGlue+SuperPoint** (`ETH-CVG/lightglue_superpoint`)
-  - Detector-free baseline: **EfficientLoFTR** (`zju-community/efficientloftr`)
-  - Cross-modal fine-tuned matcher: **MatchAnything-ELoFTR** (`zju-community/matchanything_eloftr`)
-- **Controlled Stress Tests:** Synthetic ground-truth homographies applied with `BORDER_REFLECT_101` and an eroded `valid_mask` (16 px border margin) to prevent artificial border artifacts from biasing RANSAC (`USAC_MAGSAC`, `3.0 px` threshold):
-  - **Rotation:** 0°, 15°, 30°, 45°
-  - **Scale:** 0.85x, 1.15x
-  - **Blur:** Gaussian blur with σ ∈ {1.5, 3.0}
-- **Metrics:** Tentative match count, RANSAC/MAGSAC inlier count & ratio, median corner reprojection error (px), failed homography count (`inf`), multi-threshold success rates (`SR@10px`, `SR@25px`, `SR@50px`), median inference latency (`ms/pair`), and peak GPU VRAM (`MB`).
-
-## Repository Structure
-- `configs/` — Experiment configuration (`stress_test.yaml`)
-- `data/sample_pairs/` — Balanced Day/Night RGB–TIR subset (5 Day, 5 Night) sampled from MSRS (`prepare_msrs_subset.py`)
-- `scripts/` — Homography stress-test generator (`stress_test.py`), RANSAC/MAGSAC evaluator (`evaluate.py`), Hugging Face inference wrapper (`matchanything_wrapper.py`), benchmark runner (`run_benchmark.py`), and summary/figure generator (`analyze_results.py`)
-- `results/` — Per-pair benchmark log (`metrics.csv`), auto-generated summary tables (`summary_tables.md`), and comparison plots (`figures/`)
-- `proposal_independent.md` — Independent study proposal and milestone plan
+- **Dataset:** 424 co-registered Optical–SAR test pairs (`512×512`) from OSdataset (training/validation splits kept untouched for CS 402).
+- **14 Controlled Stress Conditions (5,936 runs/matcher):**
+  - **Identity:** `0°`, `1.0x`
+  - **Rotation:** `15°`, `30°`, `45°`, `90°`
+  - **Scale:** `0.75x`, `0.85x`, `1.15x`, `1.30x`
+  - **Perspective:** 4-corner random homography jitter (`±24 px`, `±48 px`)
+  - **Radiometric & SAR Degradation:** Gaussian blur (`σ=2.0`), multiplicative SAR speckle (`L=4`), gamma contrast shift (`γ=1.6`)
+- **Metrics:** Median/mean finite corner reprojection error (`px`), `AUC@5/10/20px`, `SR@5/10/20px`, `USAC_MAGSAC` inlier count & ratio, median latency (`ms/pair`), peak GPU VRAM (`MB`), and failed homographies (`inf`).
 
 ## Quick Start
 
     python -m venv .venv
     .\.venv\Scripts\Activate.ps1
     pip install -r requirements.txt
-    python scripts/prepare_msrs_subset.py --msrs-dir "<path_to_MSRS_test>" --num-pairs 10
-    python scripts/run_benchmark.py --matchers sift lightglue_superpoint eloftr matchanything_eloftr
+    python scripts/run_benchmark.py --resume
     python scripts/analyze_results.py
 
-## Benchmark Results (10 Real MSRS RGB–TIR Pairs, 320 Runs Total)
+## Overall Benchmark Results (424 Pairs × 14 Conditions = 5,936 Runs/Matcher)
 
-### 1. Stress-Test & Efficiency Summary
+| Matcher | Med. Err (px) | AUC@10 (%) | SR@10 (%) | SR@20 (%) | Identity SR@10 (%) | Med. Lat (ms) | Peak VRAM (MB) | Failed (`inf`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| SIFT | 889.58 | 0.00 | 0.0 | 0.0 | 0.0 | 76.8 | 0 | 2548 |
+| EfficientLoFTR | 388.91 | 0.56 | 1.1 | 2.8 | 4.7 | 85.8 | 986 | 1 |
+| MatchAnything-ELoFTR | 151.45 | 2.52 | 6.2 | 12.7 | 16.5 | 208.9 | 2126 | 5 |
+| LightGlue+SP | 379.79 | 6.93 | 15.9 | 23.2 | 27.6 | **51.3** | **669** | 1241 |
+| RoMa | 333.64 | 7.83 | 16.1 | 21.9 | 22.4 | 1160.5 | 4367 | 3 |
+| XoFTR | 26.15 | 18.83 | 37.7 | 47.1 | 62.0 | 70.8 | 1462 | 220 |
+| **MatchAnything-RoMa** | **5.78** | **36.91** | **71.6** | **88.8** | **84.2** | 2384.4 | 4393 | **0** |
 
-| Matcher | Unperturbed (`0°`, `1.0x`) Med. Err | `15°` Rot. Med. Err | `0.85x` Scale Med. Err | `Blur σ=1.5` Med. Err | Med. Latency (ms)* | Peak VRAM (MB) | Failed (`inf` / 80) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `sift` | `433.0 px` | `432.4 px` | `369.4 px` | `418.6 px` | `61.6 ms` | `0.0` (CPU) | `11` |
-| `lightglue_superpoint` | **`19.7 px`** | **`44.2 px`** | **`28.1 px`** | **`17.0 px`** | **`52.5 ms`** | `668.7` | `14` |
-| `eloftr` | `41.2 px` | `472.1 px` | `308.1 px` | `253.3 px` | `87.0 ms` | `1036.5` | **`0`** |
-| `matchanything_eloftr` | `30.6 px` | `422.8 px` | `32.2 px` | `71.3 px` | `223.7 ms` | `2238.7` | `9` |
+*(Full per-condition tables are in [`results/summary_tables.md`](results/summary_tables.md).)*
 
-*\*Median latency is reported to exclude first-pair GPU cold-start warmup overhead (e.g., `lightglue_superpoint` 1st run: `1093.6 ms` vs. `52.5 ms` median).*
+## Visual Comparisons
 
-### 2. Multi-Threshold Success Rate & Day vs. Night Breakdown (Unperturbed, 5 Day / 5 Night)
+![Overall Accuracy vs Latency](results/figures/fig1_overall_accuracy_vs_latency.png)
+![Rotation Stress](results/figures/fig2_rotation_stress.png)
+![Scale and Perspective Stress](results/figures/fig3_scale_perspective_stress.png)
+![Radiometric and SAR Degradation](results/figures/fig4_radiometric_degradation.png)
+![Cumulative Accuracy Curve](results/figures/fig5_error_cdf.png)
 
-| Matcher | Day Med. Err (px) | Night Med. Err (px) | SR@10px | SR@25px | SR@50px | Overall SR@50px (80 runs) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `sift` | `440.4` | `425.6` | `0.0%` | `0.0%` | `0.0%` | `0.0%` |
-| `lightglue_superpoint` | `15.3` | `70.2` | `10.0%` | **`60.0%`** | `60.0%` | **`53.8%`** |
-| `eloftr` | **`8.0`** | `97.1` | **`40.0%`** | `50.0%` | `50.0%` | `21.2%` |
-| `matchanything_eloftr` | `38.9` | **`23.2`** | `10.0%` | `50.0%` | **`70.0%`** | `25.0%` |
-
-*(Full auto-generated tables are available in [`results/summary_tables.md`](results/summary_tables.md).)*
-
-### Visual Comparisons
-
-![Rotation Stress Comparison](results/figures/comparison_rotation_stress.png)
-![Scale and Blur Stress Comparison](results/figures/comparison_scale_blur_stress.png)
-![Day vs Night and Multi-Threshold SR](results/figures/comparison_day_night.png)
-
-### Key Findings & Failure Modes
-- **Nighttime cross-modal advantage:** While `eloftr` (`8.0 px`) and `lightglue_superpoint` (`15.3 px`) lead in daytime scenes, **`matchanything_eloftr` achieves the lowest error in low-light nighttime scenes (`23.2 px` vs. `70.2 px` and `97.1 px`)**, demonstrating the benefit of cross-modal pretraining when RGB texture degrades.
-- **Cross-modality fine-tuning gain:** On real MSRS RGB–TIR pairs, `matchanything_eloftr` improves unperturbed median corner error over `eloftr` (`30.6 px` vs. `41.2 px`), doubles mean inlier ratio (`20.8%` vs. `9.8%`), and substantially reduces error under `Blur σ=1.5` (`71.3 px` vs. `253.3 px`) and `0.85x` scale (`32.2 px` vs. `308.1 px`).
-- **In-plane rotation sensitivity:** Detector-free transformer matchers (`eloftr` and `matchanything_eloftr`) degrade sharply under in-plane rotations (`15°–45°`), whereas `lightglue_superpoint` maintains lower error up to `30°` (`55.0 px`) before dropping to ~8.5 matches at `45°`.
-- **Heavy blur collapse & threshold strictness:** At `Blur σ=3.0`, detector-free matchers lose most high-frequency correspondences (`median_err = inf` for `matchanything_eloftr`, `482.3 px` for `eloftr`). Across real RGB–TIR scenes, standard `5 px` / `10 px` thresholds are overly strict; pairing median corner error with `SR@25px` and `SR@50px` reveals the true utility gap over `sift` (`0%` across all thresholds).
-
-## Current Status
-- [x] Repository setup, YAML configuration, and independent proposal (`proposal_independent.md`)
-- [x] Stress-test homography generator with border valid-mask filtering (`scripts/stress_test.py`) and MAGSAC evaluation (`scripts/evaluate.py`)
-- [x] MSRS subset preparation script (`scripts/prepare_msrs_subset.py`) and multi-model GPU benchmark (`scripts/run_benchmark.py`)
-- [x] Day/Night breakdown, multi-threshold (`SR@25px` / `SR@50px`) analysis, and full stress-test figures (`scripts/analyze_results.py`)
-- [ ] Add dense matcher (RoMa) / cross-modal transformer (XoFTR) comparison and IEEE report
+## Key Findings
+- **Cross-modal dense pretraining dominates:** `MatchAnything-RoMa` achieves `71.6%` overall `SR@10` (`84.2%` on identity) with **0 failed homographies** and is the only model resilient to large rotations (`59.7%` at `45°`, `73.6%` at `90°`).
+- **Accuracy vs. speed trade-off:** `XoFTR` offers the best lightweight balance (`70.8 ms/pair`, `62.0%` identity `SR@10`), running ~34× faster than `MatchAnything-RoMa` (`2384.4 ms/pair`).
+- **Despeckling & scale limits:** Moderate blur (`σ=2.0`) and gamma adjustment (`γ=1.6`) suppress SAR speckle and improve accuracy across multiple models, while strong upscaling (`1.30x`) remains challenging for all matchers.
