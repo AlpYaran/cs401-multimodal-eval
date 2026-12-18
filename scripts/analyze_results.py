@@ -124,17 +124,33 @@ def plot_overall_and_pareto(df: pd.DataFrame, matchers: list[str], out_path: Pat
     axes[0].grid(True, axis="y", linestyle="--", alpha=0.45)
     axes[0].legend()
 
+    offsets = {
+        "sift": (-8, 12, "right"),
+        "lightglue_superpoint": (8, 8, "left"),
+        "eloftr": (12, 22, "left"),
+        "matchanything_eloftr": (8, 4, "left"),
+        "xoftr": (8, 6, "left"),
+        "roma": (8, 6, "left"),
+        "matchanything_roma": (-8, 6, "right"),
+    }
+
     for m, lat, score in zip(matchers, lats, auc_all):
         axes[1].scatter(lat, score, s=110, color=COLORS.get(m, "#333333"), edgecolors="black", zorder=3)
+        dx, dy, ha = offsets.get(m, (6, 5, "left"))
+        arrow = dict(arrowstyle="-", color="gray", lw=0.7) if m in ("sift", "eloftr") else None
         axes[1].annotate(
             LABELS.get(m, m),
             (lat, score),
             textcoords="offset points",
-            xytext=(6, 5),
+            xytext=(dx, dy),
+            ha=ha,
             fontsize=8.5,
+            arrowprops=arrow,
         )
 
     axes[1].set_xscale("log")
+    axes[1].set_xlim(38, 3600)
+    axes[1].set_ylim(-2.5, 42)
     axes[1].set_title("Accuracy vs. Speed Trade-off (All Conditions)")
     axes[1].set_xlabel("Median Inference Latency (ms / pair, log scale)")
     axes[1].set_ylabel("Overall AUC@10px (%)")
@@ -170,7 +186,7 @@ def plot_rotation_stress(df: pd.DataFrame, matchers: list[str], out_path: Path) 
     axes[0].set_ylabel("AUC@10px (%)")
     axes[0].set_xticks(angles)
     axes[0].grid(True, linestyle="--", alpha=0.45)
-    axes[0].legend(fontsize=8)
+    axes[0].legend(fontsize=8, framealpha=0.9)
 
     axes[1].axhline(10.0, color="red", linestyle=":", lw=1.2, label="10 px threshold")
     axes[1].set_title("Rotation Stress: Median Corner Error (capped at 150 px)")
@@ -179,7 +195,7 @@ def plot_rotation_stress(df: pd.DataFrame, matchers: list[str], out_path: Path) 
     axes[1].set_xticks(angles)
     axes[1].set_ylim(0, 158)
     axes[1].grid(True, linestyle="--", alpha=0.45)
-    axes[1].legend(fontsize=8)
+    axes[1].legend(fontsize=8, framealpha=0.9)
 
     plt.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
@@ -208,7 +224,7 @@ def plot_scale_and_perspective(df: pd.DataFrame, matchers: list[str], out_path: 
     axes[0].set_xticks(scales)
     axes[0].set_xticklabels([f"{s:.2f}x" for s in scales])
     axes[0].grid(True, linestyle="--", alpha=0.45)
-    axes[0].legend(fontsize=8)
+    axes[0].legend(fontsize=8, framealpha=0.9)
 
     x_p = np.arange(len(shifts))
     w = 0.8 / max(len(matchers), 1)
@@ -226,8 +242,9 @@ def plot_scale_and_perspective(df: pd.DataFrame, matchers: list[str], out_path: 
     axes[1].set_xticks(x_p)
     axes[1].set_xticklabels(["Identity (0 px)" if sh == 0 else f"+/-{int(sh)} px" for sh in shifts])
     axes[1].set_ylabel("AUC@10px (%)")
+    axes[1].set_ylim(0, 62)
     axes[1].grid(True, axis="y", linestyle="--", alpha=0.45)
-    axes[1].legend(fontsize=8)
+    axes[1].legend(loc="upper center", ncol=3, fontsize=7.5, framealpha=0.9)
 
     plt.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
@@ -257,8 +274,9 @@ def plot_degradations(df: pd.DataFrame, matchers: list[str], out_path: Path) -> 
     ax.set_xticks(x)
     ax.set_xticklabels(deg_labels)
     ax.set_ylabel("AUC@10px (%)")
+    ax.set_ylim(0, 60)
     ax.grid(True, axis="y", linestyle="--", alpha=0.45)
-    ax.legend(fontsize=8, ncol=2)
+    ax.legend(loc="upper center", ncol=4, fontsize=8, framealpha=0.9)
 
     plt.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
@@ -287,7 +305,9 @@ def plot_error_cdf(df: pd.DataFrame, matchers: list[str], out_path: Path) -> Non
         ax.set_xlim(0, 50)
         ax.set_ylim(0, 102)
         ax.grid(True, linestyle="--", alpha=0.45)
-        ax.legend(fontsize=8)
+
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 1.06), ncol=4, fontsize=8, framealpha=0.9)
 
     plt.tight_layout()
     fig.savefig(out_path, bbox_inches="tight")
